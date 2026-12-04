@@ -46,7 +46,7 @@ The sections below break down the same flow at the code level.
 
 | Layer | File | Responsibility |
 |-------|------|----------------|
-| HTTP API | `app/main.py` | FastAPI routes (`/`, `/ask`, `/schema`, `/health`), request/response models, error mapping, CORS |
+| HTTP API | `app/main.py` | FastAPI routes (`/`, `/ask`, `/schema`, `/health`), request/response models, error mapping, browser-origin checks |
 | LLM | `app/llm.py` | `generate_sql()` and `summarize_results()`; model IDs from `SQL_MODEL` / `SUMMARY_MODEL`; prompt rules; response cleanup |
 | Data | `app/db.py`, `app/query_worker.py` | schema introspection and isolated, allowlisted DuckDB query execution |
 | Data build | `dbt/`, `scripts/generate_seed_data.py` | dbt project that builds the demo dataset (`demo.duckdb`): seed CSVs -> typed staging models -> mart tables with real PK/FK constraints and a few computed columns (margin, lifetime revenue, delivery time) |
@@ -163,6 +163,11 @@ curl -X POST http://localhost:8000/ask \
   "summary": "..."
 }
 ```
+
+The bundled UI calls the API on the same origin. The API sends no CORS
+allow-origin header, and `POST /ask` rejects cross-origin browser requests
+before spending any rate-limit or model budget. Direct API clients such as
+curl can still call `/ask`.
 
 `POST /ask` accepts questions from 1 to 2,000 characters. Valid requests
 share a budget of 10 per client IP and 60 total per fixed minute. Over-budget

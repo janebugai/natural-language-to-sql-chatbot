@@ -11,8 +11,7 @@ import sqlite3
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from app.ask_limits import reserve_request
@@ -34,12 +33,24 @@ RAG_DOMAIN = "ecommerce"
 
 app = FastAPI(title="Natural Language to SQL Chatbot")
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+
+
+@app.middleware("http")
+async def restrict_ask_browser_origin(request: Request, call_next):
+    if request.method == "POST" and request.url.path == "/ask":
+        fetch_site = request.headers.get("sec-fetch-site")
+        origin = request.headers.get("origin")
+        request_origin = f"{request.url.scheme}://{request.url.netloc}"
+        # Fetch Metadata reflects the browser-visible origin even behind TLS termination.
+        if fetch_site in {"cross-site", "same-site"} or (
+            fetch_site != "same-origin" and origin is not None and origin != request_origin
+        ):
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "Browser requests to /ask must come from this site."},
+            )
+    return await call_next(request)
+
 
 # Pre-warm the RAG session at process startup (loads metadata + the
 # embedding cache once, rather than on the first request) per the "don't

@@ -229,3 +229,39 @@ def test_request_budget_rejects_before_retrieval_and_resets(
 
     now = 120
     assert limited_client.post("/ask", json=payload).status_code == 200
+
+
+@pytest.mark.parametrize("headers", [
+    {"Sec-Fetch-Site": "cross-site", "Origin": "https://other.example"},
+    {"Sec-Fetch-Site": "same-site"},
+    {"Origin": "https://other.example"},
+    {"Origin": "null"},
+])
+def test_ask_rejects_cross_origin_before_checking_budget(headers):
+    with patch("app.main.reserve_request") as reserve:
+        response = client.post("/ask", json={"question": "Count orders"}, headers=headers)
+    assert response.status_code == 403
+    assert "Access-Control-Allow-Origin" not in response.headers
+    reserve.assert_not_called()
+
+
+def test_cross_origin_preflight_is_not_enabled():
+    response = client.options("/ask", headers={
+        "Origin": "https://other.example",
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "content-type",
+    })
+    assert response.status_code == 405
+    assert "Access-Control-Allow-Origin" not in response.headers
+
+
+@pytest.mark.parametrize("headers", [
+    {"Origin": "http://testserver"},
+    {"Sec-Fetch-Site": "same-origin", "Origin": "https://testserver"},
+])
+def test_ask_accepts_same_origin_browser_requests(headers, _mock_llm_calls):
+    generate, _, _ = _mock_llm_calls
+    generate.return_value = "SELECT 1 AS answer"
+    response = client.post("/ask", json={"question": "Count orders"}, headers=headers)
+    assert response.status_code == 200
+    assert response.json()["rows"] == [{"answer": 1}]
