@@ -25,6 +25,18 @@ SEED_NAMES = {
 def build(
     snapshot: str, profile: str | None, region: str, owner: str, *, verbose: bool = False
 ) -> None:
+    """Download a snapshot, validate its seeds, and publish the dbt-built database.
+
+    Args:
+        snapshot: S3 URI of the prefix containing the manifest and seed CSVs.
+        profile: AWS CLI profile, or None to use the default credential chain.
+        region: AWS Region of the source bucket.
+        owner: Expected AWS account ID of the source bucket owner.
+        verbose: Whether to show dbt progress and individual test results.
+
+    The existing database stays in place if a download, validation, or dbt
+    build fails.
+    """
     source = urlsplit(snapshot)
     prefix = source.path.strip("/")
     if source.scheme != "s3" or not source.netloc or not prefix or source.query or source.fragment:
@@ -38,6 +50,7 @@ def build(
         aws.extend(["--profile", profile])
 
     def download(path: Path) -> None:
+        """Fetch the object named by path.name into the staging directory."""
         subprocess.run(
             [*aws, "--key", f"{prefix}/{path.name}", str(path)],
             check=True,
