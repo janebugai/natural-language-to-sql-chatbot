@@ -118,7 +118,8 @@ The snapshot prefix must contain the eight seed CSVs and
 `synthetic-ecommerce`, gives its `snapshot_date`, and lists each CSV's
 `filename`, `bytes`, and `sha256` under `files`. The script verifies the
 files, runs the dbt build and tests, and replaces `demo.duckdb` after the
-build succeeds. AWS access is needed only during the download.
+build succeeds. AWS access is needed only during the download. Use
+`--verbose` to show dbt's model and test output.
 
 To generate a fresh local dataset without S3, use the existing commands:
 

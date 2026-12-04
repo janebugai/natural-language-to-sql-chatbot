@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 
 ROOT = Path(__file__).resolve().parent.parent
+DATABASE_NAME = "demo.duckdb"
 MANIFEST_NAME = "synthetic-ecommerce-manifest.json"
 SEED_NAMES = {
     f"raw_{table}.csv"
@@ -21,7 +22,9 @@ SEED_NAMES = {
 }
 
 
-def build(snapshot: str, profile: str | None, region: str, owner: str) -> None:
+def build(
+    snapshot: str, profile: str | None, region: str, owner: str, *, verbose: bool = False
+) -> None:
     source = urlsplit(snapshot)
     prefix = source.path.strip("/")
     if source.scheme != "s3" or not source.netloc or not prefix or source.query or source.fragment:
@@ -34,16 +37,24 @@ def build(snapshot: str, profile: str | None, region: str, owner: str) -> None:
     if profile:
         aws.extend(["--profile", profile])
 
-    # Build on the same filesystem so the final replacement is atomic.
+    def download(path: Path) -> None:
+        subprocess.run(
+            [*aws, "--key", f"{prefix}/{path.name}", str(path)],
+            check=True,
+            stdout=subprocess.DEVNULL,  # AWS sends errors to stderr.
+        )
+
+    # Keep partial downloads and failed builds away from the serving database.
+    # Staging beside the destination also lets os.replace publish it atomically.
     with TemporaryDirectory(prefix=".s3-build-", dir=ROOT) as temporary:
         directory = Path(temporary)
         manifest_path = directory / MANIFEST_NAME
-        subprocess.run(
-            [*aws, "--key", f"{prefix}/{MANIFEST_NAME}", str(manifest_path)],
-            check=True, stdout=subprocess.DEVNULL,
-        )
+        download(manifest_path)
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        snapshot_date = manifest["snapshot_date"]
         files = manifest["files"]
+
+        # Only the expected dbt seeds may become local filenames.
         if (
             manifest["dataset"] != "synthetic-ecommerce"
             or len(files) != len(SEED_NAMES)
@@ -59,22 +70,23 @@ def build(snapshot: str, profile: str | None, region: str, owner: str) -> None:
         seeds = project / "seeds"
         seeds.mkdir()
         for entry in files:
-            name = entry["filename"]
-            path = seeds / name
-            subprocess.run(
-                [*aws, "--key", f"{prefix}/{name}", str(path)],
-                check=True, stdout=subprocess.DEVNULL,
-            )
+            path = seeds / entry["filename"]
+            download(path)
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
             if path.stat().st_size != entry["bytes"] or digest != entry["sha256"]:
-                raise ValueError(f"Snapshot checksum or size mismatch: {name}")
+                raise ValueError(f"Snapshot checksum or size mismatch: {path.name}")
 
+        # dbt resolves the database path in profiles.yml from its working directory.
         subprocess.run(
-            ["dbt", "build", "--project-dir", str(project), "--profiles-dir", str(project)],
-            cwd=directory, check=True,
+            [
+                "dbt", "--no-use-colors", "--no-quiet" if verbose else "--quiet",
+                "build", "--project-dir", str(project), "--profiles-dir", str(project),
+            ],
+            cwd=directory,
+            check=True,
         )
-        os.replace(directory / "demo.duckdb", ROOT / "demo.duckdb")
-        print(f"Built demo.duckdb from {snapshot} ({manifest['snapshot_date']}).")
+        os.replace(directory / DATABASE_NAME, ROOT / DATABASE_NAME)
+        print(f"Built {DATABASE_NAME} from snapshot {snapshot_date}. Verified {len(files)} seeds and passed dbt tests.")
 
 
 if __name__ == "__main__":
@@ -83,5 +95,11 @@ if __name__ == "__main__":
     parser.add_argument("--profile", help="AWS CLI profile to use for downloading the seeds.")
     parser.add_argument("--region", required=True, help="AWS Region of the bucket.")
     parser.add_argument("--bucket-owner", required=True, help="AWS account ID of the bucket owner.")
+    parser.add_argument("--verbose", action="store_true", help="Show dbt build and test details.")
     args = parser.parse_args()
-    build(args.snapshot, args.profile, args.region, args.bucket_owner)
+    try:
+        build(args.snapshot, args.profile, args.region, args.bucket_owner, verbose=args.verbose)
+    except subprocess.CalledProcessError as error:
+        parser.exit(1, f"{error.cmd[0]} failed with exit code {error.returncode}.\n")
+    except (OSError, TypeError, ValueError, KeyError) as error:
+        parser.exit(1, f"Build failed: {error}\n")
