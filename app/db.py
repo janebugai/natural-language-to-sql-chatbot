@@ -2,15 +2,19 @@
 Database helpers: schema introspection and safe, read-only SQL execution.
 
 Runs against DuckDB (demo.duckdb at the repo root), which is built by the
-dbt project in dbt/ — see the README for how to (re)build it. Connections
+dbt project in dbt/ â€” see the README for how to (re)build it. Connections
 are opened read-only, so nothing in this process can ever write to it, on
 top of the SQL-level checks below.
 """
-import re
-import threading
+import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import duckdb
+
+from app.query_worker import MAX_ROWS, UnsafeQueryError, validate_sql
 
 DB_PATH = Path(__file__).parent.parent / "demo.duckdb"
 
@@ -20,18 +24,8 @@ DB_PATH = Path(__file__).parent.parent / "demo.duckdb"
 # ever see.
 _HIDDEN_TABLE_PATTERN = "raw_%"
 
-# Statements that must never reach the database from model output. Beyond
-# the usual write/DDL verbs, DuckDB has its own risk surface versus SQLite:
-# COPY/EXPORT/IMPORT can read/write arbitrary files on disk, INSTALL/LOAD
-# can pull in extensions, ATTACH/DETACH can open other database files.
-FORBIDDEN_KEYWORDS = re.compile(
-    r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE|REPLACE|GRANT|REVOKE|"
-    r"ATTACH|DETACH|COPY|EXPORT|IMPORT|INSTALL|LOAD|CALL|SET|PRAGMA)\b",
-    re.IGNORECASE,
-)
-
-MAX_ROWS = 200
 QUERY_TIMEOUT_SECONDS = 5
+_QUERY_WORKER = Path(__file__).with_name("query_worker.py")
 
 
 def get_connection() -> duckdb.DuckDBPyConnection:
@@ -85,46 +79,29 @@ def get_schema_description() -> str:
         conn.close()
 
 
-class UnsafeQueryError(Exception):
-    pass
-
-
-def validate_sql(sql: str) -> str:
-    """
-    Rejects anything that isn't a plain SELECT, and strips a trailing
-    semicolon + anything after it (defends against statement stacking).
-    """
-    sql = sql.strip().rstrip(";").strip()
-
-    if ";" in sql:
-        raise UnsafeQueryError("Multiple statements are not allowed.")
-
-    if not re.match(r"^\s*(SELECT|WITH)\b", sql, re.IGNORECASE):
-        raise UnsafeQueryError("Only SELECT queries are allowed.")
-
-    if FORBIDDEN_KEYWORDS.search(sql):
-        raise UnsafeQueryError("Query contains a forbidden keyword.")
-
-    return sql
-
-
 def run_query(sql: str) -> list[dict]:
-    """
-    Validates and executes a read-only query, capping the number of rows
-    returned regardless of what the model requested, and cancelling it if
-    it runs longer than QUERY_TIMEOUT_SECONDS.
-    """
-    safe_sql = validate_sql(sql)
-    conn = get_connection()
-    timer = threading.Timer(QUERY_TIMEOUT_SECONDS, conn.interrupt)
-    timer.start()
+    """Run untrusted model SQL in a separately timed, credential-free process."""
+    # Windows needs SystemRoot to initialize some system libraries.
+    worker_env = {"SystemRoot": os.environ["SystemRoot"]} if "SystemRoot" in os.environ else {}
     try:
-        cur = conn.execute(safe_sql)
-        columns = [d[0] for d in cur.description]
-        rows = cur.fetchmany(MAX_ROWS)
-        return [dict(zip(columns, row)) for row in rows]
-    except duckdb.InterruptException:
-        raise TimeoutError(f"Query took longer than {QUERY_TIMEOUT_SECONDS}s and was cancelled.")
-    finally:
-        timer.cancel()
-        conn.close()
+        result = subprocess.run(
+            [sys.executable, "-I", str(_QUERY_WORKER), str(DB_PATH)],
+            input=sql,
+            capture_output=True,
+            encoding="utf-8",
+            timeout=QUERY_TIMEOUT_SECONDS,
+            env=worker_env,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError(f"Query took longer than {QUERY_TIMEOUT_SECONDS}s and was cancelled.") from exc
+
+    if result.returncode != 0:
+        raise RuntimeError("The query worker exited unexpectedly.")
+
+    response = json.loads(result.stdout)
+    if "unsafe" in response:
+        raise UnsafeQueryError(response["unsafe"])
+    if "error" in response:
+        raise RuntimeError(response["error"])
+    return response["rows"]
