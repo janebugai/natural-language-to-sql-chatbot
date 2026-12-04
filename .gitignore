@@ -7,7 +7,6 @@
 #   dbt run  --project-dir dbt --profiles-dir dbt
 # )
 demo.duckdb
-.s3-build-*/
 dbt/seeds/*.csv
 dbt/target/
 dbt/logs/

@@ -105,23 +105,7 @@ Optional: set `SQL_MODEL` / `SUMMARY_MODEL` in `.env` to use a different model
 
 ### 3. Build the demo database
 
-To build from the private S3 snapshot, install the AWS CLI and use a profile
-with read access to the snapshot. Run this from the repo root with the app
-stopped so DuckDB can replace its database file.
-
-```bash
-python scripts/build_from_s3.py --profile your-aws-profile --snapshot s3://your-bucket/synthetic-ecommerce/YYYY-MM-DD/ --region your-bucket-region --bucket-owner your-aws-account-id
-```
-
-The snapshot prefix must contain the eight seed CSVs and
-`synthetic-ecommerce-manifest.json`. The manifest identifies the dataset as
-`synthetic-ecommerce`, gives its `snapshot_date`, and lists each CSV's
-`filename`, `bytes`, and `sha256` under `files`. The script verifies the
-files, runs the dbt build and tests, and replaces `demo.duckdb` after the
-build succeeds. AWS access is needed only during the download. Use
-`--verbose` to show dbt's model and test output.
-
-To generate a fresh local dataset without S3, use the existing commands:
+Generate the synthetic dataset locally from the repository root:
 
 ```bash
 python scripts/generate_seed_data.py
@@ -133,9 +117,8 @@ This builds `demo.duckdb`: an eight-table online-store schema (`categories`,
 `customers`, `products`, `orders`, `order_items`, `reviews`, `shipments`,
 `returns`) with ~300 customers and ~3,500 orders, plus a few dbt-computed
 columns (product margin, customer lifetime revenue, shipment delivery time).
-Dates are anchored to the day the seed files were generated. For a saved
-snapshot, use dates relative to that snapshot or ask about an explicit
-historical period. The generator uses a fixed random seed.
+Dates are anchored to the day the seed files were generated. The generator
+uses a fixed random seed.
 `dbt test --project-dir dbt --profiles-dir dbt`
 runs the schema's data-quality tests (uniqueness, not-null, FK relationships).
 
