@@ -326,7 +326,7 @@
       </div>
       <div class="composer">
         <form id="form">
-          <textarea id="q" rows="1" placeholder="Type your question" autocomplete="off"></textarea>
+          <textarea id="q" rows="1" maxlength="2000" placeholder="Type your question" autocomplete="off"></textarea>
           <button class="send" id="send" type="submit">Ask</button>
         </form>
       </div>
@@ -554,7 +554,9 @@ async function ask(text) {
     const data = await res.json();
     if (!res.ok) {
       t.state = 'error';
-      t.error = data.detail || `Request failed (${res.status})`;
+      t.error = Array.isArray(data.detail)
+        ? data.detail.map(issue => issue.msg).join(' ')
+        : data.detail || `Request failed (${res.status})`;
       t.el.querySelector('.a-line').textContent = t.error;
     } else {
       t.state = 'done';
