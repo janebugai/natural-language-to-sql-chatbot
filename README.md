@@ -48,7 +48,7 @@ The sections below break down the same flow at the code level.
 |-------|------|----------------|
 | HTTP API | `app/main.py` | FastAPI routes (`/`, `/ask`, `/schema`, `/health`), request/response models, error mapping, CORS |
 | LLM | `app/llm.py` | `generate_sql()` and `summarize_results()`; model IDs from `SQL_MODEL` / `SUMMARY_MODEL`; prompt rules; response cleanup |
-| Data | `app/db.py` | schema introspection, `validate_sql()` (regex allow/deny list), `run_query()` with timeout + row cap, against DuckDB |
+| Data | `app/db.py`, `app/query_worker.py` | schema introspection and isolated, allowlisted DuckDB query execution |
 | Data build | `dbt/`, `scripts/generate_seed_data.py` | dbt project that builds the demo dataset (`demo.duckdb`): seed CSVs -> typed staging models -> mart tables with real PK/FK constraints and a few computed columns (margin, lifetime revenue, delivery time) |
 | Schema RAG | `app/rag/` | retrieves a relevant slice of the schema per question instead of sending the whole thing — see [Schema-aware RAG](#schema-aware-rag) below |
 | Frontend | `app/static/index.html` | single-file UI: chat history, schema view, and rendering of summary / callout / chart / table |
@@ -66,13 +66,12 @@ The sections below break down the same flow at the code level.
    schema-bound `SELECT`, forbids inventing tables/columns, and requires
    case-insensitive text comparisons. The raw reply is stripped of
    markdown fences and any surrounding prose.
-3. **Validate** — `validate_sql()` rejects anything that isn't a lone
-   `SELECT` / `WITH`, contains a second statement, or matches the forbidden-
-   keyword list (`INSERT`, `UPDATE`, `DELETE`, `DROP`, `ALTER`, `CREATE`,
-   `ATTACH`, `COPY`, `INSTALL`, …). Rejection → HTTP 400 with the offending SQL.
-4. **Execute** — run against DuckDB on a read-only connection, cancelled if
-   it runs past a 5-second timeout, and `fetchmany(200)` so a broad query
-   can't return unbounded rows.
+3. **Validate** — the query worker parses the SQL and accepts a single
+   reporting query using approved tables and functions. Rejection returns
+   HTTP 400.
+4. **Run** — the worker opens DuckDB read-only with external access and
+   extension autoloading disabled. It returns at most 200 rows. The app
+   terminates the worker if it exceeds the five-second deadline.
 5. **Summarize** — if `include_summary` is true (default), a second LLM call
    turns the rows into 1–2 sentences. This step is best-effort: any failure
    leaves `summary` null rather than failing the request.
@@ -223,8 +222,8 @@ difference between:
 - **MySQL**: similar — `information_schema` again, with `pymysql` or
   `mysql-connector-python`.
 
-The safety validation (`validate_sql`), row capping, and FastAPI layer don't
-need to change.
+Update the query worker's dialect, approved sources and functions, and
+connection security settings for the new backend.
 
 ## Schema-aware RAG
 
@@ -345,8 +344,10 @@ python -m eval.metrics      # prints the report
 This is a starting point, not a production-hardened system. Before pointing it
 at a real database, also consider:
 
-- **Least-privilege DB user**: connect with a role that only has `SELECT`
-  grants — don't rely on the regex validator as your only defense.
+- **OS sandbox**: run the query worker in a sandbox with access to only the
+  runtime and reporting database and with outbound networking disabled. The
+  subprocess uses the app's OS identity, with filesystem and network access
+  restricted at the DuckDB layer.
 - **Row-level security / column masking** if some data shouldn't be queryable
   by all users.
 - **Query cost limits**: a syntactically safe `SELECT` can still be a full

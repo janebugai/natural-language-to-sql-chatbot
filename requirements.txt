@@ -8,6 +8,7 @@ python-dotenv==1.2.2
 PyYAML==6.0.2
 numpy==2.2.6
 duckdb==1.5.3
+sqlglot==30.8.0
 
 # Build-time -- (re)builds demo.duckdb from dbt/ (see README: Build the
 # demo database). The running app never imports dbt; it only reads the
