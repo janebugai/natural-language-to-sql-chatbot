@@ -27,3 +27,4 @@ env/
 .idea/
 .DS_Store
 Thumbs.db
+/.ask-rate-limit.sqlite3*

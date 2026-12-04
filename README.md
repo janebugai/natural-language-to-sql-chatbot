@@ -164,6 +164,13 @@ curl -X POST http://localhost:8000/ask \
 }
 ```
 
+`POST /ask` accepts questions from 1 to 2,000 characters. Valid requests
+share a budget of 10 per client IP and 60 total per fixed minute. Over-budget
+requests return HTTP 429 with a `Retry-After` header before any model call.
+The local SQLite budget is shared across workers on the same service instance.
+For multiple instances, use a shared gateway limit. Behind a reverse proxy,
+configure the ASGI server to trust forwarding headers only from that proxy.
+
 Set `"include_summary": false` in the request to skip the summary call (roughly
 halves the OpenAI cost per request).
 

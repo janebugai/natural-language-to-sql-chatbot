@@ -14,12 +14,13 @@ this module and restored afterward.
 """
 from __future__ import annotations
 
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app.main import app
+from app import ask_limits
+from app.main import MAX_QUESTION_LENGTH, app
 from app.rag import pipeline
 from app.rag.retrieval.embeddings import EmbeddedDocument, embed_documents
 from app.rag.retrieval.schema_documents import build_documents
@@ -27,6 +28,11 @@ from app.rag.retrieval.value_index import build_value_index
 from tests.conftest import FakeEmbeddingProvider
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _request_budget(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.main.ASK_LIMIT_DB", tmp_path / "request-budget.sqlite3")
 
 
 @pytest.fixture(autouse=True)
@@ -186,3 +192,40 @@ def test_rag_debug_populated_when_enabled(_mock_llm_calls, monkeypatch):
     assert debug["domain"] == "ecommerce"
     assert "final_tables" in debug
     assert debug["fallback_used"] is False
+
+
+def test_oversized_question_is_rejected_before_retrieval(_mock_llm_calls):
+    generate, _, _ = _mock_llm_calls
+    assert client.post("/ask", json={"question": ""}).status_code == 422
+    with patch("app.main._get_schema_context") as context:
+        response = client.post("/ask", json={"question": "x" * (MAX_QUESTION_LENGTH + 1)})
+    assert response.status_code == 422
+    context.assert_not_called()
+    generate.assert_not_called()
+
+
+@pytest.mark.parametrize("client_limit,total_limit", [(1, 60), (10, 1)])
+def test_request_budget_rejects_before_retrieval_and_resets(
+    client_limit, total_limit, _mock_llm_calls, monkeypatch
+):
+    monkeypatch.setattr(ask_limits, "PER_CLIENT_LIMIT", client_limit)
+    monkeypatch.setattr(ask_limits, "TOTAL_LIMIT", total_limit)
+    now = 65
+    monkeypatch.setattr(ask_limits, "time", Mock(time=lambda: now))
+
+    generate, _, _ = _mock_llm_calls
+    generate.return_value = "SELECT 1 AS answer"
+    other_client = TestClient(app, client=("other-client", 50001))
+    limited_client = client if client_limit == 1 else other_client
+    payload = {"question": "x" * MAX_QUESTION_LENGTH, "include_summary": False}
+    assert client.post("/ask", json=payload).status_code == 200
+
+    with patch("app.main._get_schema_context") as context:
+        response = limited_client.post("/ask", json=payload)
+    assert response.status_code == 429
+    assert response.headers["Retry-After"] == "55"
+    context.assert_not_called()
+    assert generate.call_count == 1
+
+    now = 120
+    assert limited_client.post("/ask", json=payload).status_code == 200

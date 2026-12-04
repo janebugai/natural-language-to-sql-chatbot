@@ -7,13 +7,15 @@ Then open http://localhost:8000/ for the chat UI, or POST to /ask with
 {"question": "..."} to use the API directly.
 """
 import logging
+import sqlite3
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from app.ask_limits import reserve_request
 from app.db import get_schema_description, run_query, UnsafeQueryError
 from app.llm import generate_sql, repair_sql, summarize_results
 from app.rag import config as rag_config
@@ -22,6 +24,8 @@ from app.rag import pipeline as rag_pipeline
 logger = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).parent / "static"
+ASK_LIMIT_DB = Path(__file__).resolve().parent.parent / ".ask-rate-limit.sqlite3"
+MAX_QUESTION_LENGTH = 2_000
 
 # Domain selection is hardcoded for now -- there's only one registered
 # domain (see app/metadata/schemas.yaml). See app/rag/catalog/business_metadata.py
@@ -51,7 +55,7 @@ if rag_config.RAG_ENABLED:
 
 
 class Question(BaseModel):
-    question: str
+    question: str = Field(min_length=1, max_length=MAX_QUESTION_LENGTH)
     include_summary: bool = True
 
 
@@ -130,7 +134,20 @@ def _build_rag_debug(rag_result: rag_pipeline.RagAnswerResult | None) -> dict | 
 
 
 @app.post("/ask", response_model=AnswerResponse)
-def ask(payload: Question):
+def ask(payload: Question, request: Request):
+    client = request.client.host if request.client else "unknown"
+    try:
+        retry_after = reserve_request(ASK_LIMIT_DB, client)
+    except sqlite3.Error:
+        logger.exception("Could not check the /ask request budget.")
+        raise HTTPException(status_code=503, detail="Question service temporarily unavailable.")
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many requests. Please try again shortly.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
     schema_text, rag_result = _get_schema_context(payload.question)
 
     try:
